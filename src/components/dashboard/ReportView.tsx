@@ -64,8 +64,51 @@ export function ReportView({ reportData, showShare = true, onToggleSidebar }: { 
     }));
   }, [report.timeline]);
 
+  const currentWeekendBets = useMemo(() => {
+    if (!bets || bets.length === 0) return [];
+    
+    // Find the most recent date that falls on a Friday (5), Saturday (6), or Sunday (0)
+    let maxWeekendDate: dayjs.Dayjs | null = null;
+    for (const bet of bets) {
+      if (!bet.date || bet.date === "Unknown Date") continue;
+      const d = dayjs(bet.date);
+      const day = d.day();
+      if (day === 0 || day === 5 || day === 6) {
+        if (!maxWeekendDate || d.isAfter(maxWeekendDate)) {
+          maxWeekendDate = d;
+        }
+      }
+    }
+
+    if (!maxWeekendDate) return [];
+
+    // Determine the start (Friday) and end (Sunday) of that weekend.
+    const dayOfMax = maxWeekendDate.day();
+    let weekendEnd = maxWeekendDate;
+    if (dayOfMax === 5) weekendEnd = maxWeekendDate.add(2, 'day');
+    else if (dayOfMax === 6) weekendEnd = maxWeekendDate.add(1, 'day');
+    
+    const weekendStart = weekendEnd.subtract(2, 'day');
+
+    const startStr = weekendStart.format("YYYY-MM-DD");
+    const endStr = weekendEnd.format("YYYY-MM-DD");
+
+    return bets.filter(bet => {
+      if (!bet.date || bet.date === "Unknown Date") return false;
+      const dateStr = dayjs(bet.date).format("YYYY-MM-DD");
+      return dateStr >= startStr && dateStr <= endStr;
+    });
+  }, [bets]);
+
+  const currentWeekendReport = useMemo(() => {
+    if (currentWeekendBets.length === 0) return null;
+    return computeReport(currentWeekendBets);
+  }, [currentWeekendBets]);
+
   const shareRef = useRef<HTMLDivElement>(null);
+  const weekendShareRef = useRef<HTMLDivElement>(null);
   const [isSharing, setIsSharing] = useState(false);
+  const [isSharingWeekend, setIsSharingWeekend] = useState(false);
 
   const handleShare = useCallback(async () => {
     if (!shareRef.current) return;
@@ -109,6 +152,43 @@ export function ReportView({ reportData, showShare = true, onToggleSidebar }: { 
     }
   }, [providerName]);
 
+  const handleShareWeekend = useCallback(async () => {
+    if (!weekendShareRef.current) return;
+    try {
+      setIsSharingWeekend(true);
+      const dataUrl = await toPng(weekendShareRef.current, {
+        cacheBust: true,
+        backgroundColor: "#0a0d12",
+        style: { transform: "scale(1)" }
+      });
+
+      const fileName = `Puntrlytics-Weekend-${providerName}-${dayjs().format("YYYY-MM-DD")}.png`;
+      const response = await fetch(dataUrl);
+      const blob = await response.blob();
+      const file = new File([blob], fileName, { type: "image/png" });
+
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          title: "Puntrlytics Weekend Report",
+          text: `Check out my ${providerName} weekend betting performance on Puntrlytics!`,
+          files: [file]
+        });
+      } else {
+        const link = document.createElement("a");
+        link.download = fileName;
+        link.href = dataUrl;
+        link.click();
+      }
+    } catch (err) {
+      console.error("Failed to share weekend report:", err);
+      if (err instanceof Error && err.name !== "AbortError") {
+        alert("Failed to generate or share the weekend image.");
+      }
+    } finally {
+      setIsSharingWeekend(false);
+    }
+  }, [providerName]);
+
   return (
     <div className="flex h-full flex-col font-sans text-ink relative">
       {/* Header */}
@@ -143,13 +223,24 @@ export function ReportView({ reportData, showShare = true, onToggleSidebar }: { 
             </span>
           </div>
           {showShare && (
-            <button
-              onClick={handleShare}
-              disabled={isSharing}
-              className="rounded bg-cyan/20 px-3 py-1.5 md:px-4 md:py-2 font-bold text-cyan text-[10px] md:text-xs uppercase tracking-wider hover:bg-cyan/30 transition-colors disabled:opacity-50 focus-visible:outline  focus-visible:outline-cyan whitespace-nowrap"
-            >
-              {isSharing ? "Gen..." : "Share"}
-            </button>
+            <div className="flex gap-2">
+              {currentWeekendReport && (
+                <button
+                  onClick={handleShareWeekend}
+                  disabled={isSharingWeekend}
+                  className="rounded bg-gold/20 px-3 py-1.5 md:px-4 md:py-2 font-bold text-gold text-[10px] md:text-xs uppercase tracking-wider hover:bg-gold/30 transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-gold whitespace-nowrap"
+                >
+                  {isSharingWeekend ? "Gen..." : "Share Weekend"}
+                </button>
+              )}
+              <button
+                onClick={handleShare}
+                disabled={isSharing}
+                className="rounded bg-cyan/20 px-3 py-1.5 md:px-4 md:py-2 font-bold text-cyan text-[10px] md:text-xs uppercase tracking-wider hover:bg-cyan/30 transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-cyan whitespace-nowrap"
+              >
+                {isSharing ? "Gen..." : "Share"}
+              </button>
+            </div>
           )}
         </div>
       </header>
@@ -408,6 +499,86 @@ export function ReportView({ reportData, showShare = true, onToggleSidebar }: { 
           </div>
         </div>
       </div>
+
+      {/* Weekend Share summary card */}
+      {currentWeekendReport && (
+        <div aria-hidden="true" className="pointer-events-none" style={{ position: "fixed", left: -10000, top: 0 }}>
+          <div
+            ref={weekendShareRef}
+            style={{
+              width: 720,
+              padding: 32,
+              position: "relative",
+              backgroundColor: "#0a0d12",
+              backgroundImage:
+                "radial-gradient(circle at 12% 0, #1d293d 0 20%, transparent 42%), linear-gradient(135deg, #0a0d12, #171922 55%, #0e1219)",
+            }}
+          >
+            <div
+              aria-hidden="true"
+              style={{
+                position: "absolute",
+                inset: 0,
+                opacity: 0.18,
+                pointerEvents: "none",
+                backgroundImage:
+                  "repeating-linear-gradient(90deg, transparent 0 22px, rgba(255,255,255,0.06) 22px 23px), repeating-linear-gradient(0deg, transparent 0 17px, rgba(255,255,255,0.04) 17px 18px)",
+              }}
+            />
+            <div
+              className="relative flex flex-col rounded-2xl border border-rule p-8"
+              style={{ backgroundColor: "#0f1218" }}
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-display text-2xl font-black uppercase tracking-wider text-gold">
+                  Puntrlytics
+                </span>
+                <span className="rounded-full border border-rule bg-ticket px-3 py-1 font-utility text-xs font-bold uppercase tracking-wider text-faint">
+                  {providerName}
+                </span>
+              </div>
+              <span className="mt-2 font-utility text-xs uppercase tracking-wider text-faint">
+                Weekend Performance • {dayjs(savedAt).format("MMM D, YYYY")}
+              </span>
+
+              <div className={`mt-10 font-mono text-[56px] font-black leading-none ${currentWeekendReport.netProfit >= 0 ? "text-lime" : "text-rose"}`}>
+                <Money value={currentWeekendReport.netProfit} currency={currency} signed />
+              </div>
+              <div className="mt-2 font-utility text-sm font-black uppercase tracking-[2px] text-ink">
+                {currentWeekendReport.netProfit >= 0 ? "Net Profit" : "Net Loss"}
+              </div>
+
+              <div className="mt-10 grid grid-cols-3 gap-4">
+                <div className="rounded-xl border border-rule bg-ticket p-5">
+                  <span className="block font-utility text-[11px] font-bold uppercase tracking-[1.5px] text-ink">ROI</span>
+                  <span className={`mt-1.5 block font-mono text-2xl font-black ${currentWeekendReport.roi >= 0 ? "text-lime" : "text-rose"}`}>
+                    {currentWeekendReport.roi >= 0 ? "+" : ""}{currentWeekendReport.roi.toFixed(1)}%
+                  </span>
+                </div>
+                <div className="rounded-xl border border-rule bg-ticket p-5">
+                  <span className="block font-utility text-[11px] font-bold uppercase tracking-[1.5px] text-ink">Total Stakes</span>
+                  <span className="mt-1.5 block font-mono text-2xl font-black text-ink"><Money value={currentWeekendReport.totalStakes} currency={currency} /></span>
+                </div>
+                <div className="rounded-xl border border-rule bg-ticket p-5">
+                  <span className="block font-utility text-[11px] font-bold uppercase tracking-[1.5px] text-ink">Total Payouts</span>
+                  <span className="mt-1.5 block font-mono text-2xl font-black text-ink"><Money value={currentWeekendReport.totalPayouts} currency={currency} /></span>
+                </div>
+              </div>
+
+              <div className="mt-10 flex items-center justify-between border-t border-rule/60 pt-4">
+                <span className="font-mono text-[11px] text-faint">
+                  {currentWeekendReport.period.first || currentWeekendReport.period.last
+                    ? `${currentWeekendReport.period.first ? dayjs(currentWeekendReport.period.first).format("MMM D, YYYY") : "?"} — ${currentWeekendReport.period.last ? dayjs(currentWeekendReport.period.last).format("MMM D, YYYY") : "?"}`
+                    : ""}
+                </span>
+                <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-gold">
+                  100% in-browser • Puntrlytics
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

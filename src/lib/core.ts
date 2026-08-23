@@ -510,11 +510,11 @@ export function computeReport(bets: Bet[]): Report {
       }
     }
     
-    // Weekend Stats bucket (Saturday or Sunday)
+    // Weekend Stats bucket (Friday, Saturday or Sunday)
     if (dateKey !== "Unknown Date") {
       const betDate = new Date(dateKey);
       const day = betDate.getDay();
-      if (day === 0 || day === 6) {
+      if (day === 0 || day === 5 || day === 6) {
         weekendStats.total++;
         weekendStats.stake += stake;
         if (status === "Won") weekendStats.won++;
