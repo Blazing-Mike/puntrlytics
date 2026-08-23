@@ -213,7 +213,7 @@ export function ReportView({ reportData, showShare = true, onToggleSidebar }: { 
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-2 md:gap-4">
           <div className="hidden md:flex flex-col items-end text-right">
             <span className="font-utility text-xs tracking-wider text-faint uppercase">
               Period
@@ -223,14 +223,21 @@ export function ReportView({ reportData, showShare = true, onToggleSidebar }: { 
             </span>
           </div>
           {showShare && (
-            <div className="flex gap-2">
+            <div className="flex gap-1.5 md:gap-2">
               {currentWeekendReport && (
                 <button
                   onClick={handleShareWeekend}
                   disabled={isSharingWeekend}
-                  className="rounded bg-gold/20 px-3 py-1.5 md:px-4 md:py-2 font-bold text-gold text-[10px] md:text-xs uppercase tracking-wider hover:bg-gold/30 transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-gold whitespace-nowrap"
+                  className="rounded bg-gold/20 px-2.5 py-1.5 sm:px-3 md:px-4 md:py-2 font-bold text-gold text-[9px] sm:text-[10px] md:text-xs uppercase tracking-wide md:tracking-wider hover:bg-gold/30 transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-gold whitespace-nowrap"
                 >
-                  {isSharingWeekend ? "Gen..." : "Share Weekend"}
+                  {isSharingWeekend ? (
+                    "Gen..."
+                  ) : (
+                    <>
+                      <span className="sm:hidden">Weekend</span>
+                      <span className="hidden sm:inline">Share Weekend</span>
+                    </>
+                  )}
                 </button>
               )}
               <button
