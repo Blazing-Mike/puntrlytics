@@ -247,6 +247,30 @@ export function parseDate(v: unknown): string {
   return s;
 }
 
+// Normalize a bet date (ISO "YYYY-MM-DD…" or "DD/MM/YYYY…") to a
+// "YYYY-MM-DD" day key, or "" when it can't be read.
+export function toDateKey(raw: string | undefined): string {
+  const s = raw || "";
+  const iso = s.match(/^\d{4}-\d{2}-\d{2}/);
+  if (iso) return iso[0];
+  const slash = s.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+  if (slash) return `${slash[3]}-${slash[2]}-${slash[1]}`;
+  return "";
+}
+
+// Day of week (0 = Sunday … 6 = Saturday) for a "YYYY-MM-DD" key. Built from
+// the parts so it's timezone-independent: `new Date("YYYY-MM-DD")` parses as
+// UTC midnight, which lands on the previous day west of UTC.
+export function weekdayOf(dateKey: string): number {
+  const [y, m, d] = dateKey.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+}
+
+// Fri / Sat / Sun count as the betting weekend.
+export function isWeekendDay(day: number): boolean {
+  return day === 0 || day === 5 || day === 6;
+}
+
 export const currencySymbol: Record<string, string> = {
   NGN: "₦",
   USD: "$",
@@ -428,14 +452,7 @@ export function computeReport(bets: Bet[]): Report {
 
     // Day bucket — normalize every key to YYYY-MM-DD so mixed formats
     // (ISO vs d/m/Y) group to the same day and sort chronologically.
-    const rawDate = bet.date || "";
-    const iso = rawDate.match(/^\d{4}-\d{2}-\d{2}/);
-    const slash = rawDate.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
-    const dateKey = iso
-      ? iso[0]
-      : slash
-        ? `${slash[3]}-${slash[2]}-${slash[1]}`
-        : "Unknown Date";
+    const dateKey = toDateKey(bet.date) || "Unknown Date";
     let t = timeline[dateKey];
     if (!t) {
       t = {
@@ -512,9 +529,7 @@ export function computeReport(bets: Bet[]): Report {
     
     // Weekend Stats bucket (Friday, Saturday or Sunday)
     if (dateKey !== "Unknown Date") {
-      const betDate = new Date(dateKey);
-      const day = betDate.getDay();
-      if (day === 0 || day === 5 || day === 6) {
+      if (isWeekendDay(weekdayOf(dateKey))) {
         weekendStats.total++;
         weekendStats.stake += stake;
         if (status === "Won") weekendStats.won++;
@@ -551,7 +566,10 @@ export function computeReport(bets: Bet[]): Report {
     }
   }
 
-  const netProfit = totalPayouts - totalStakes;
+  // Net profit counts settled (Won/Lost) bets only, the same basis as ROI.
+  // Open bets have no payout yet, so including their stakes would show them
+  // as losses; void bets are refunded and net to zero either way.
+  const netProfit = settledNetProfit;
   const settledTotal = counts.Won + counts.Lost;
   const winRate = settledTotal > 0 ? (counts.Won / settledTotal) * 100 : 0;
   const roi = settledStakes > 0 ? (settledNetProfit / settledStakes) * 100 : 0;
