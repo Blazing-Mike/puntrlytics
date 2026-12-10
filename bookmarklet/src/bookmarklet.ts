@@ -1,4 +1,12 @@
-import { BA_VERSION, computeReport, type Provider } from "../../src/lib/core";
+import {
+  BA_VERSION,
+  HANDOFF_HASH_LIMIT,
+  HANDOFF_PAYLOAD,
+  HANDOFF_READY,
+  HANDOFF_RECEIVED,
+  type HandoffPayload,
+  type Provider,
+} from "../../src/lib/core";
 import * as LZString from "lz-string";
 
 // Public host (injected at build time). When set, the bookmarklet opens the
@@ -78,39 +86,93 @@ export function runBookmarklet(provider: Provider): void {
             " — are you logged in and on the Bet History page?",
         );
       }
-      msg("Analyzing " + bets.length + " bets…");
-      const report = computeReport(bets, provider.currency);
-
       if (!__BET_ANALYZER_HOST__) {
         fail(new Error("No host configured for bookmarklet."));
         return;
       }
 
-      // Hosted dashboard: hand the report to /dashboard on our own domain
-      // (same browser), which persists it to ITS localStorage. That makes the
-      // data accessible at https://<host>/dashboard even after closing this
-      // page — cross-origin localStorage can't be shared directly.
-      const payload = {
+      // Hosted dashboard: hand the bets to /dashboard on our own domain (same
+      // browser), which computes the report and persists it to ITS storage.
+      // That makes the data available at https://<host>/dashboard even after
+      // closing this page — cross-origin storage can't be shared directly.
+      // Only raw bets are sent; the dashboard computes the report itself.
+      const payload: HandoffPayload = {
         providerName: provider.name,
         currency: provider.currency,
         savedAt: new Date().toISOString(),
-        report,
         bets,
       };
-      
-      const compressed = LZString.compressToEncodedURIComponent(JSON.stringify(payload));
-      
-      const target =
-        __BET_ANALYZER_HOST__ +
-        "/dashboard#" +
-        compressed;
-      const w = window.open(target, "_blank");
-      if (!w) {
-        throw new Error(
-          "Popup blocked — please allow popups for this site and try again.",
+      const compressed = LZString.compressToEncodedURIComponent(
+        JSON.stringify(payload),
+      );
+
+      if (compressed.length <= HANDOFF_HASH_LIMIT) {
+        const w = window.open(
+          __BET_ANALYZER_HOST__ + "/dashboard#" + compressed,
+          "_blank",
         );
+        if (!w) throw popupBlocked();
+        cleanup();
+        return;
       }
-      cleanup();
+
+      msg("Sending " + bets.length + " bets to the dashboard…");
+      sendByMessage(compressed);
     })
     .catch((err: unknown) => fail(err));
+
+  function popupBlocked(): Error {
+    return new Error(
+      "Popup blocked — please allow popups for this site and try again.",
+    );
+  }
+
+  // Large history: open the dashboard with just a nonce, wait for it to say
+  // it's ready, then postMessage the data to exactly that window and origin.
+  function sendByMessage(compressed: string): void {
+    const hostOrigin = new URL(__BET_ANALYZER_HOST__).origin;
+    const nonce =
+      Math.random().toString(36).slice(2) + Date.now().toString(36);
+    let w: Window | null = null;
+    let sent = false;
+
+    const stop = (): void => {
+      window.removeEventListener("message", onMessage);
+      window.clearTimeout(timer);
+    };
+    const onMessage = (e: MessageEvent): void => {
+      if (e.origin !== hostOrigin || !w || e.source !== w) return;
+      const d = e.data as { type?: string; nonce?: string } | null;
+      if (!d || d.nonce !== nonce) return;
+      if (d.type === HANDOFF_READY && !sent) {
+        sent = true;
+        w.postMessage(
+          { type: HANDOFF_PAYLOAD, nonce, data: compressed },
+          hostOrigin,
+        );
+      } else if (d.type === HANDOFF_RECEIVED) {
+        stop();
+        cleanup();
+      }
+    };
+    const timer = window.setTimeout(() => {
+      stop();
+      fail(
+        new Error(
+          "The dashboard didn't respond. Keep this tab open, allow popups, " +
+            "and try again.",
+        ),
+      );
+    }, 30000);
+
+    window.addEventListener("message", onMessage);
+    w = window.open(
+      __BET_ANALYZER_HOST__ + "/dashboard#handoff=" + nonce,
+      "_blank",
+    );
+    if (!w) {
+      stop();
+      fail(popupBlocked());
+    }
+  }
 }

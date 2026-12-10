@@ -16,7 +16,8 @@ interface AppState {
   reports: StoredReport[];
   activeId: string | null;
   
-  setPayload: (payload: { report: Report; bets?: Bet[]; providerName?: string; currency?: string; savedAt?: string }) => void;
+  /** Needs bets (report is computed from them) or, for legacy payloads, a report. */
+  setPayload: (payload: { report?: Report; bets?: Bet[]; providerName?: string; currency?: string; savedAt?: string }) => void;
   setActiveId: (id: string) => void;
   deleteReport: (id: string) => void;
   clear: () => void;
@@ -54,14 +55,19 @@ export const useAppStore = create<AppState>()(
 
       setPayload: (payload) =>
         setStore((state) => {
-          const newReport: StoredReport = refreshReport({
+          const currency = payload.currency || "NGN";
+          const hasBets = Array.isArray(payload.bets) && payload.bets.length > 0;
+          if (!hasBets && !payload.report) return state;
+          const newReport: StoredReport = {
             id: crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(),
-            report: payload.report,
+            report: hasBets
+              ? computeReport(payload.bets as Bet[], currency)
+              : (payload.report as Report),
             bets: payload.bets,
             providerName: payload.providerName || "Auto",
-            currency: payload.currency || "NGN",
+            currency,
             savedAt: payload.savedAt || new Date().toISOString(),
-          });
+          };
           // One report per provider. The bookmarklet reads the account's full
           // bet history on every run, so a fresh import from a site is a
           // superset of any earlier report from it — replace the old one

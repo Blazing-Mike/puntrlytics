@@ -3,7 +3,25 @@
 
 // Bump this whenever bookmarklet behavior changes so users can confirm they
 // reinstalled the latest build (it's printed to the console + toast).
-export const BA_VERSION = "1.0.0";
+export const BA_VERSION = "1.1.0";
+
+// --- bookmarklet → dashboard handoff --------------------------
+// Small payloads ride in the URL hash (/dashboard#<lz-compressed JSON>).
+// Larger ones would hit browser URL limits, so the dashboard is opened with
+// only a one-time nonce (/dashboard#handoff=<nonce>) and the data is sent by
+// postMessage once the dashboard signals it's ready.
+export const HANDOFF_HASH_LIMIT = 32000;
+export const HANDOFF_READY = "puntrlytics:ready";
+export const HANDOFF_PAYLOAD = "puntrlytics:payload";
+export const HANDOFF_RECEIVED = "puntrlytics:received";
+
+/** What the bookmarklet sends; the dashboard computes the report from bets. */
+export interface HandoffPayload {
+  providerName: string;
+  currency: string;
+  savedAt: string;
+  bets: Bet[];
+}
 
 export interface Bet {
   betId: string;

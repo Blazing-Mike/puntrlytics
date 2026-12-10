@@ -135,93 +135,229 @@ function scanStorageForTokens(): string[] {
   return [...new Set(out)];
 }
 
-// Temporarily patch the current page's fetch/XHR to capture the x-access-token
-// from the site's own GraphQL requests (the app polls balance/odds on active
-// pages), then restore. Returns "" if nothing shows up within timeoutMs.
-function captureTokenFromTraffic(timeoutMs = 4000): Promise<string> {
-  return new Promise<string>((resolve) => {
-    const origFetch = window.fetch.bind(window);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const origOpen: any = XMLHttpRequest.prototype.open;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const origSend: any = XMLHttpRequest.prototype.send;
+// Tokens in cookies. Stake's x-access-token has lived in a readable `session`
+// cookie; storage alone misses it. (An HttpOnly cookie isn't visible here —
+// the traffic / refresh-window capture below covers that case.)
+function readCookieTokens(): string[] {
+  const NAME_HINT = /^(session|token|access_?token|x-access-token)$/i;
+  const out: string[] = [];
+  try {
+    for (const part of document.cookie.split(";")) {
+      const eq = part.indexOf("=");
+      if (eq < 0) continue;
+      const name = part.slice(0, eq).trim();
+      let value = part.slice(eq + 1).trim();
+      try {
+        value = decodeURIComponent(value);
+      } catch {
+        // keep raw
+      }
+      if (NAME_HINT.test(name) && /^[A-Za-z0-9_.\-]{24,}$/.test(value)) {
+        out.push(value);
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return [...new Set(out)];
+}
 
-    let captured = false;
-    const finish = (token: string) => {
-      if (captured) return;
-      captured = true;
-      clearTimeout(timer);
-      window.fetch = origFetch;
-      XMLHttpRequest.prototype.open = origOpen;
-      XMLHttpRequest.prototype.send = origSend;
-      resolve(token);
-    };
-    const timer = setTimeout(() => finish(""), timeoutMs);
+// Every token we can read without network sniffing: cookies first (where
+// Stake keeps it today), then known storage keys, then a storage scan.
+function readAllTokens(): string[] {
+  return [
+    ...new Set([
+      ...readCookieTokens(),
+      ...readStoredTokens(),
+      ...scanStorageForTokens(),
+    ]),
+  ];
+}
 
-    window.fetch = (input: any, init?: RequestInit): Promise<Response> => {
+// Pull an x-access-token out of any shape of fetch headers.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function tokenFromHeaders(h: any): string {
+  if (!h) return "";
+  try {
+    if (typeof h.get === "function") return h.get("x-access-token") || "";
+    if (Array.isArray(h)) {
+      const pair = h.find(
+        (p: unknown) =>
+          Array.isArray(p) && String(p[0]).toLowerCase() === "x-access-token",
+      );
+      return pair ? String(pair[1]) : "";
+    }
+    if (typeof h === "object") {
+      for (const k of Object.keys(h)) {
+        if (k.toLowerCase() === "x-access-token") return String(h[k] || "");
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return "";
+}
+
+// graphql-ws / subscriptions-transport-ws send the token in the
+// connection_init payload rather than as an HTTP header.
+function tokenFromWsMessage(data: unknown): string {
+  if (typeof data !== "string" || data.indexOf("connection_init") < 0) return "";
+  try {
+    const msg = JSON.parse(data);
+    const p = (msg && msg.payload) || {};
+    return String(
+      p.accessToken ||
+        p["x-access-token"] ||
+        p.token ||
+        (p.headers && tokenFromHeaders(p.headers)) ||
+        "",
+    );
+  } catch {
+    return "";
+  }
+}
+
+// Patch a window's fetch, XHR and WebSocket so the site's own GraphQL calls
+// report their x-access-token. Returns a function that restores the originals.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function installTokenSniffer(win: any, onToken: (t: string) => void): () => void {
+  const restore: Array<() => void> = [];
+  const report = (t: string): void => {
+    if (t && t.length > 8) onToken(t);
+  };
+
+  try {
+    const origFetch = win.fetch;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    win.fetch = function (this: unknown, input: any, init?: any, ...rest: unknown[]) {
       try {
         const url =
           typeof input === "string"
             ? input
-            : input instanceof Request
+            : input && typeof input.url === "string"
               ? input.url
-              : "";
-        if (url.includes("/_api/graphql")) {
-          const hdrs: any = init?.headers;
-          const token =
-            hdrs instanceof Headers
-              ? hdrs.get("x-access-token") || ""
-              : hdrs && typeof hdrs === "object"
-                ? hdrs["x-access-token"] || ""
-                : "";
-          if (token) finish(token);
+              : String(input || "");
+        if (url.indexOf("/_api/graphql") >= 0) {
+          report(
+            tokenFromHeaders(init && init.headers) ||
+              tokenFromHeaders(input && input.headers),
+          );
         }
       } catch {
         // ignore
       }
-      return origFetch(input, init);
+      return origFetch.call(this, input, init, ...rest);
     };
+    restore.push(() => {
+      win.fetch = origFetch;
+    });
+  } catch {
+    // ignore
+  }
 
-    XMLHttpRequest.prototype.open = function (
-      this: any,
-      method: string,
-      url: string | URL,
-      ...rest: any[]
-    ) {
-      this.__baUrl = String(url);
-      return origOpen.call(this, method, url, ...rest);
-    };
-    XMLHttpRequest.prototype.send = function (this: any, ...args: any[]) {
-      try {
-        if (String(this.__baUrl || "").includes("/_api/graphql")) {
-          const token =
-            this.getRequestHeader && this.getRequestHeader("x-access-token");
-          if (token) finish(token);
+  try {
+    const proto = win.XMLHttpRequest && win.XMLHttpRequest.prototype;
+    if (proto) {
+      const origOpen = proto.open;
+      const origSet = proto.setRequestHeader;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      proto.open = function (this: any, method: string, url: string) {
+        this.__baUrl = String(url);
+        // eslint-disable-next-line prefer-rest-params
+        return origOpen.apply(this, arguments);
+      };
+      // XHR has no getRequestHeader — capture the header as it's set.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      proto.setRequestHeader = function (this: any, name: string, value: string) {
+        try {
+          if (
+            String(name).toLowerCase() === "x-access-token" &&
+            String(this.__baUrl || "").indexOf("/_api/graphql") >= 0
+          ) {
+            report(String(value));
+          }
+        } catch {
+          // ignore
         }
-      } catch {
-        // ignore
-      }
-      return origSend.apply(this, args);
-    };
-  });
+        // eslint-disable-next-line prefer-rest-params
+        return origSet.apply(this, arguments);
+      };
+      restore.push(() => {
+        proto.open = origOpen;
+        proto.setRequestHeader = origSet;
+      });
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    const wsProto = win.WebSocket && win.WebSocket.prototype;
+    if (wsProto) {
+      const origSend = wsProto.send;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      wsProto.send = function (this: any, data: unknown) {
+        report(tokenFromWsMessage(data));
+        // eslint-disable-next-line prefer-rest-params
+        return origSend.apply(this, arguments);
+      };
+      restore.push(() => {
+        wsProto.send = origSend;
+      });
+    }
+  } catch {
+    // ignore
+  }
+
+  return () => restore.forEach((fn) => fn());
 }
 
-// Opens a same-origin popup on /my-bets/sports — the route where Stake mints a
-// fresh token — and captures the x-access-token from the app's own requests in
-// that window. It's a REAL top-level browsing context, so the SPA boots and
-// polls normally (an iframe works too, but Stake's app skips its data layer
-// when embedded). Same-origin means we can patch the popup's fetch/XHR before
-// its scripts run and read its storage. Returns "" on timeout / if blocked.
-function captureTokenFromPopup(timeoutMs = 20000): Promise<string> {
+// Watch the current page's own GraphQL traffic (the app polls balance/odds on
+// active pages). Returns "" if nothing shows up within timeoutMs.
+function captureTokenFromTraffic(timeoutMs = 4000): Promise<string> {
   return new Promise<string>((resolve) => {
     let done = false;
-    let graphqlSeen = 0;
-    let popup: Window | null = null;
-
-    const finish = (token: string) => {
+    let uninstall: () => void = () => {};
+    const finish = (token: string): void => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      uninstall();
+      resolve(token);
+    };
+    const timer = setTimeout(() => finish(""), timeoutMs);
+    uninstall = installTokenSniffer(window, finish);
+  });
+}
+
+// Opens a same-origin window on /my-bets/sports — the route where Stake mints
+// a fresh token — and captures it. Patching right after window.open doesn't
+// work: that patches the initial about:blank page, and the real page gets a
+// brand-new window global when it loads. So we poll until the real document
+// exists, patch THAT, and meanwhile keep re-reading cookies/storage (shared
+// with this page, since it's the same origin) in case the app writes the
+// token there while booting. Returns "" on timeout / if blocked.
+function captureTokenFromPopup(
+  known: string[],
+  timeoutMs = 20000,
+): Promise<string> {
+  return new Promise<string>((resolve) => {
+    let done = false;
+    let popup: Window | null = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let patchedDoc: any = null;
+    let uninstall: () => void = () => {};
+
+    const finish = (token: string): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      clearInterval(poll);
+      try {
+        uninstall();
+      } catch {
+        // ignore
+      }
       try {
         popup?.close();
       } catch {
@@ -237,12 +373,40 @@ function captureTokenFromPopup(timeoutMs = 20000): Promise<string> {
 
     const timer = setTimeout(() => {
       console.warn(
-        graphqlSeen > 0
-          ? "[Puntrlytics] Refresh window made GraphQL calls but no x-access-token header was seen."
-          : "[Puntrlytics] Refresh window did not boot the app (or it made no GraphQL requests).",
+        "[Puntrlytics] Refresh window: no x-access-token seen within " +
+          timeoutMs / 1000 +
+          "s.",
       );
       finish("");
     }, timeoutMs);
+
+    const poll = setInterval(() => {
+      if (!popup || popup.closed) {
+        finish("");
+        return;
+      }
+      // A token the app just wrote to cookies/storage?
+      const fresh = readAllTokens().filter((t) => known.indexOf(t) < 0)[0];
+      if (fresh) {
+        finish(fresh);
+        return;
+      }
+      try {
+        const doc = popup.document;
+        if (
+          doc &&
+          doc !== patchedDoc &&
+          popup.location.href !== "about:blank"
+        ) {
+          patchedDoc = doc;
+          uninstall();
+          uninstall = installTokenSniffer(popup, finish);
+          console.log("[Puntrlytics] Watching refresh window: " + popup.location.href);
+        }
+      } catch {
+        // cross-origin mid-redirect — try again next tick
+      }
+    }, 50);
 
     try {
       popup = window.open(
@@ -259,79 +423,8 @@ function captureTokenFromPopup(timeoutMs = 20000): Promise<string> {
       return;
     }
     try {
-      popup.moveTo(-2000, 0);
       popup.blur();
       window.focus();
-    } catch {
-      // ignore
-    }
-
-    popup.addEventListener("load", () => {
-      try {
-        console.log("[Puntrlytics] Refresh window loaded: " + popup.location.href);
-      } catch {
-        // ignore
-      }
-    });
-
-    try {
-      const origFetch = popup.fetch.bind(popup);
-      popup.fetch = (input: any, init?: RequestInit): Promise<Response> => {
-        try {
-          const url =
-            typeof input === "string"
-              ? input
-              : input instanceof Request
-                ? input.url
-                : "";
-          if (url.includes("/_api/graphql")) {
-            graphqlSeen++;
-            const hdrs: any = init?.headers;
-            const token =
-              hdrs instanceof Headers
-                ? hdrs.get("x-access-token") || ""
-                : hdrs && typeof hdrs === "object"
-                  ? hdrs["x-access-token"] || ""
-                  : "";
-            if (token) finish(token);
-          }
-        } catch {
-          // ignore
-        }
-        return origFetch(input, init);
-      };
-
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const winXhr: any = (popup as any).XMLHttpRequest;
-      if (winXhr && winXhr.prototype) {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const origOpen: any = winXhr.prototype.open;
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const origSend: any = winXhr.prototype.send;
-        winXhr.prototype.open = function (
-          this: any,
-          method: string,
-          url: string | URL,
-          ...rest: any[]
-        ) {
-          this.__baUrl = String(url);
-          return origOpen.call(this, method, url, ...rest);
-        };
-        winXhr.prototype.send = function (this: any, ...args: any[]) {
-          try {
-            if (String(this.__baUrl || "").includes("/_api/graphql")) {
-              graphqlSeen++;
-              const token =
-                this.getRequestHeader &&
-                this.getRequestHeader("x-access-token");
-              if (token) finish(token);
-            }
-          } catch {
-            // ignore
-          }
-          return origSend.apply(this, args);
-        };
-      }
     } catch {
       // ignore
     }
@@ -495,9 +588,10 @@ export const stakeProvider: Provider = {
 
     // 1) Fast path: try known/plausible tokens. A wrong token fails fast with
     //    a permission error, so move to the next candidate.
-    const candidates = [
-      ...new Set([...readStoredTokens(), ...scanStorageForTokens()]),
-    ];
+    const candidates = readAllTokens();
+    console.log(
+      `[Puntrlytics] ${candidates.length} stored Stake token candidate(s) found.`,
+    );
     let lastError: unknown = null;
     for (const token of candidates) {
       try {
@@ -517,13 +611,13 @@ export const stakeProvider: Provider = {
     //    in a same-origin popup on that route and capture its token.
     if (progress) progress("Refreshing session token from the site…");
     let fresh = await captureTokenFromTraffic(4000);
-    if (!fresh) fresh = await captureTokenFromPopup();
-    // The app may have written a fresh token to storage while booting.
     if (!fresh) {
-      fresh =
-        [...readStoredTokens(), ...scanStorageForTokens()].filter(
-          (t) => !candidates.includes(t),
-        )[0] || "";
+      if (progress) progress("Opening My Bets to refresh your session…");
+      fresh = await captureTokenFromPopup(candidates);
+    }
+    // The app may have written a fresh token to cookies/storage while booting.
+    if (!fresh) {
+      fresh = readAllTokens().filter((t) => !candidates.includes(t))[0] || "";
     }
     if (fresh) {
       console.log(
@@ -546,6 +640,10 @@ export const stakeProvider: Provider = {
     );
     throw lastError instanceof Error
       ? lastError
-      : new Error("Stake: no valid session token.");
+      : new Error(
+          "Stake: couldn't find your login session. Make sure you're logged " +
+            "in and popups are allowed for Stake, open My Bets, then run the " +
+            "bookmarklet again.",
+        );
   }
 };
