@@ -36,6 +36,29 @@ export interface Bet {
   sport?: string;
   /** Primary tournament/league of the selections ("" unknown, "Mixed"). */
   tournament?: string;
+  /**
+   * Currency of this bet (upper-case code). Set by providers where one
+   * account can bet in several currencies (Stake); absent means "the
+   * report's currency".
+   */
+  currency?: string;
+}
+
+// Distinct currencies across bets, most-used first ([] if none are tagged).
+export function currenciesOf(bets: Bet[] | undefined): string[] {
+  const counts = new Map<string, number>();
+  for (const b of bets || []) {
+    if (!b.currency) continue;
+    const c = b.currency.toUpperCase();
+    counts.set(c, (counts.get(c) || 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([c]) => c);
+}
+
+// Bets that belong to one currency. Untagged bets count as any currency.
+export function betsInCurrency(bets: Bet[], currency: string): Bet[] {
+  const c = (currency || "").toUpperCase();
+  return bets.filter((b) => !b.currency || b.currency.toUpperCase() === c);
 }
 
 export interface OddsBucket {
@@ -262,6 +285,10 @@ export function parseDate(v: unknown): string {
   if (Number.isFinite(num) && num > 1e9) {
     return parseDate(num);
   }
+  // Other date strings the browser understands, e.g. Stake's RFC 1123
+  // "Tue, 08 Dec 2026 19:19:33 GMT" — converted to local time.
+  const ms = Date.parse(s);
+  if (Number.isFinite(ms)) return parseDate(ms);
   return s;
 }
 
@@ -273,6 +300,12 @@ export function toDateKey(raw: string | undefined): string {
   if (iso) return iso[0];
   const slash = s.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
   if (slash) return `${slash[3]}-${slash[2]}-${slash[1]}`;
+  // Anything else parseDate can normalize (e.g. bets saved before RFC
+  // 1123 dates were handled, like "Tue, 08 Dec 2026 19:19:33 GMT").
+  if (s) {
+    const normalized = parseDate(s);
+    if (normalized !== s) return toDateKey(normalized);
+  }
   return "";
 }
 
@@ -392,7 +425,10 @@ function stakeBucketLabels(edges: number[], currency: string): string[] {
   ];
 }
 
-export function computeReport(bets: Bet[], currency = "NGN"): Report {
+export function computeReport(allBets: Bet[], currency = "NGN"): Report {
+  // Amounts in different currencies can't be added up: only count bets in
+  // the report's currency (untagged bets are assumed to be in it).
+  const bets = betsInCurrency(allBets, currency);
   let totalStakes = 0;
   let totalPayouts = 0;
   let settledStakes = 0;
@@ -502,7 +538,12 @@ export function computeReport(bets: Bet[], currency = "NGN"): Report {
     const stake = toNum(bet.stake);
     const payout = toNum(bet.payout);
     const o = toNum(bet.odds) || 1.0;
-    const status = bet.status || "Unknown";
+    // A "win" that pays back exactly the stake is a refund (legs voided or
+    // cashed out at stake): count it as Void so it doesn't inflate win rate.
+    const status =
+      bet.status === "Won" && stake > 0 && Math.abs(payout - stake) < 1e-9
+        ? "Void"
+        : bet.status || "Unknown";
     const profit =
       status === "Won" ? payout - stake : status === "Lost" ? -stake : 0;
 

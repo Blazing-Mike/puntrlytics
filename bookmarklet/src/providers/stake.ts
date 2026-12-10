@@ -1,4 +1,4 @@
-import { type Provider, type Bet, fetchJson, parseDate } from "../../../src/lib/core";
+import { type Provider, type Bet, currenciesOf, fetchJson, parseDate } from "../../../src/lib/core";
 
 const STAKE_GRAPHQL_URL = "https://stake.com/_api/graphql";
 
@@ -504,33 +504,37 @@ export const stakeProvider: Provider = {
           const b = item.bet;
           if (!b) continue;
 
-          // Extract currency from first bet (API sends lowercase, e.g. "ngn")
-          if (!this.currency && b.currency) {
-            this.currency = String(b.currency).toUpperCase();
-          }
+          // Each bet carries its own currency (API sends lowercase, e.g.
+          // "usdc"). One account can bet in several, so it's kept per bet and
+          // the report only ever sums one currency at a time.
+          const betCurrency = String(b.currency || "").toUpperCase();
 
           const stake = Number(b.amount) || 0;
           let payout = Number(b.payout);
           if (isNaN(payout) && b.payoutMultiplier !== undefined) {
             payout = stake * Number(b.payoutMultiplier);
           }
+          if (!Number.isFinite(payout)) payout = 0;
 
           // Outcomes
           const outcomes = b.outcomes || [];
-          const isWinning = payout > 0;
           const totalOdds =
             Number(b.potentialMultiplier) ||
             (stake > 0 ? payout / stake : 1.0) ||
             1.0;
 
           // Map the API's status vocabulary onto the report's: settled*/cashout
-          // are final (Won/Lost by payout), cancelled* are voids, and pending
-          // statuses are skipped so they don't skew win-rate/ROI.
+          // are final, cancelled* are voids, and pending statuses are skipped
+          // so they don't skew win-rate/ROI. Compared lower-cased, so the
+          // camelCase API values must be lower-cased here too.
           const st = String(b.status || "").toLowerCase();
+          // Payout equal to the stake is a refund (all legs void, or cashed
+          // out at stake) — neither a win nor a loss.
+          const refunded = stake > 0 && Math.abs(payout - stake) < 1e-9;
           let status: string;
-          if (st === "settled" || st === "settledManual" || st === "cashout") {
-            status = isWinning ? "Won" : "Lost";
-          } else if (st === "cancelled" || st === "cancelPending") {
+          if (st === "settled" || st === "settledmanual" || st === "cashout") {
+            status = refunded ? "Void" : payout > 0 ? "Won" : "Lost";
+          } else if (st === "cancelled" || st === "cancelpending") {
             status = "Void";
           } else {
             continue; // pending / not final
@@ -558,6 +562,7 @@ export const stakeProvider: Provider = {
               b.createdAt || b.updatedAt || new Date().toISOString(),
             ),
             status,
+            currency: betCurrency || undefined,
             betType: outcomes.length > 1 ? "Multiple" : "Single",
             sport:
               uSports.length === 0
@@ -581,6 +586,10 @@ export const stakeProvider: Provider = {
         }
         offset += limit;
       }
+
+      // The report's default currency is the one most bets were placed in;
+      // the dashboard lets you switch to the others.
+      this.currency = currenciesOf(allBets)[0] || this.currency;
 
       if (progress) progress(`Loaded all ${allBets.length} settled bets!`);
       return allBets;

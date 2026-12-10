@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState, useCallback } from "react";
-import { fmtMoney, type BreakdownBucket, type DaySummary, computeReport, toDateKey, weekdayOf, isWeekendDay } from "@/lib/core";
+import { fmtMoney, type BreakdownBucket, type DaySummary, computeReport, toDateKey, weekdayOf, isWeekendDay, currenciesOf, betsInCurrency } from "@/lib/core";
 import { Money } from "@/components/Money";
 import type { StoredReport } from "@/lib/store";
 import dayjs from "dayjs";
@@ -37,9 +37,19 @@ import {
 } from "recharts";
 
 export function ReportView({ reportData, showShare = true, onToggleSidebar }: { reportData: StoredReport; showShare?: boolean; onToggleSidebar?: () => void }) {
-  const { providerName, currency, savedAt, bets } = reportData;
+  const { providerName, currency: storedCurrency, savedAt, bets: allBets } = reportData;
 
   const [filterSport, setFilterSport] = useState<string>("All");
+
+  // Stake accounts can bet in several currencies. Amounts can't be mixed, so
+  // the report shows one currency at a time (the saved default first).
+  const currencyList = useMemo(() => currenciesOf(allBets), [allBets]);
+  const [selectedCurrency, setSelectedCurrency] = useState("");
+  const currency = currencyList.includes(selectedCurrency) ? selectedCurrency : storedCurrency;
+  const bets = useMemo(
+    () => (allBets ? betsInCurrency(allBets, currency) : undefined),
+    [allBets, currency],
+  );
 
   const sportsList = useMemo(() => {
     if (!bets) return [];
@@ -252,6 +262,30 @@ export function ReportView({ reportData, showShare = true, onToggleSidebar }: { 
       <ScrollArea className="flex-1">
         <div className="p-4 md:p-8 space-y-6 md:space-y-8 min-h-full">
           {/* Filters */}
+          {currencyList.length > 1 && (
+            <div className="flex items-center gap-3 bg-background p-3 rounded-lg border border-rule shadow-sm">
+              <span className="font-utility text-[10px] tracking-wider text-faint uppercase">
+                Currency
+              </span>
+              <select
+                className="bg-transparent text-sm font-mono text-ink focus:outline-none cursor-pointer"
+                value={currency}
+                onChange={(e) => {
+                  setSelectedCurrency(e.target.value);
+                  setFilterSport("All");
+                }}
+              >
+                {currencyList.map((c) => (
+                  <option key={c} value={c} className="bg-ticket2">
+                    {c}
+                  </option>
+                ))}
+              </select>
+              <span className="text-[11px] text-faint">
+                Bets in other currencies are shown separately.
+              </span>
+            </div>
+          )}
           {sportsList.length > 1 && (
             <div className="flex items-center gap-3 bg-background p-3 rounded-lg border border-rule shadow-sm">
               <span className="font-utility text-[10px] tracking-wider text-faint uppercase">
