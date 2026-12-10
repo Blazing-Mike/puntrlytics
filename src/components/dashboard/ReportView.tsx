@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState, useCallback } from "react";
-import { fmtMoney, type BreakdownBucket, type DaySummary, computeReport } from "@/lib/core";
+import { fmtMoney, type BreakdownBucket, type DaySummary, computeReport, toDateKey, weekdayOf, isWeekendDay } from "@/lib/core";
 import { Money } from "@/components/Money";
 import type { StoredReport } from "@/lib/store";
 import dayjs from "dayjs";
@@ -67,36 +67,33 @@ export function ReportView({ reportData, showShare = true, onToggleSidebar }: { 
   const currentWeekendBets = useMemo(() => {
     if (!bets || bets.length === 0) return [];
     
-    // Find the most recent date that falls on a Friday (5), Saturday (6), or Sunday (0)
-    let maxWeekendDate: dayjs.Dayjs | null = null;
+    // Find the most recent day key that falls on a Friday (5), Saturday (6),
+    // or Sunday (0). Day keys are "YYYY-MM-DD", so string order is date order.
+    let maxWeekendKey = "";
     for (const bet of bets) {
-      if (!bet.date || bet.date === "Unknown Date") continue;
-      const d = dayjs(bet.date);
-      const day = d.day();
-      if (day === 0 || day === 5 || day === 6) {
-        if (!maxWeekendDate || d.isAfter(maxWeekendDate)) {
-          maxWeekendDate = d;
-        }
+      const key = toDateKey(bet.date);
+      if (key && isWeekendDay(weekdayOf(key)) && key > maxWeekendKey) {
+        maxWeekendKey = key;
       }
     }
 
-    if (!maxWeekendDate) return [];
+    if (!maxWeekendKey) return [];
 
     // Determine the start (Friday) and end (Sunday) of that weekend.
-    const dayOfMax = maxWeekendDate.day();
+    const dayOfMax = weekdayOf(maxWeekendKey);
+    const maxWeekendDate = dayjs(maxWeekendKey);
     let weekendEnd = maxWeekendDate;
     if (dayOfMax === 5) weekendEnd = maxWeekendDate.add(2, 'day');
     else if (dayOfMax === 6) weekendEnd = maxWeekendDate.add(1, 'day');
-    
+
     const weekendStart = weekendEnd.subtract(2, 'day');
 
     const startStr = weekendStart.format("YYYY-MM-DD");
     const endStr = weekendEnd.format("YYYY-MM-DD");
 
     return bets.filter(bet => {
-      if (!bet.date || bet.date === "Unknown Date") return false;
-      const dateStr = dayjs(bet.date).format("YYYY-MM-DD");
-      return dateStr >= startStr && dateStr <= endStr;
+      const key = toDateKey(bet.date);
+      return key !== "" && key >= startStr && key <= endStr;
     });
   }, [bets]);
 
