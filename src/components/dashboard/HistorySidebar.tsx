@@ -61,9 +61,16 @@ export function HistorySidebar({
     return [...map.values()];
   }, [reports]);
 
-  const totalProfit = latestByProvider.reduce((s, r) => s + r.report.netProfit, 0);
+  // Net profit per currency — amounts in different currencies can't be summed.
+  const profitByCurrency = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const r of latestByProvider) {
+      const cur = (r.currency || "").toUpperCase();
+      map.set(cur, (map.get(cur) ?? 0) + r.report.netProfit);
+    }
+    return [...map.entries()].map(([currency, profit]) => ({ currency, profit }));
+  }, [latestByProvider]);
   const bestRoi = latestByProvider.length > 0 ? Math.max(...latestByProvider.map((r) => r.report.roi)) : 0;
-  const currency = latestByProvider.length > 0 ? latestByProvider[0].currency : "NGN";
 
   const sidebarContent = (
     <>
@@ -94,8 +101,16 @@ export function HistorySidebar({
           <span className="font-utility text-xs font-bold uppercase tracking-[1.4px] text-faint">
             Net Profit
           </span>
-          <span className={`font-mono text-sm font-bold ${totalProfit >= 0 ? "text-lime" : "text-rose"}`}>
-            <Money value={totalProfit} currency={currency} signed symbolClassName="text-[10px]" />
+          <span className="flex flex-col items-end gap-1">
+            {profitByCurrency.length === 0 ? (
+              <span className="font-mono text-sm font-bold text-faint">—</span>
+            ) : (
+              profitByCurrency.map(({ currency, profit }) => (
+                <span key={currency} className={`font-mono text-sm font-bold ${profit >= 0 ? "text-lime" : "text-rose"}`}>
+                  <Money value={profit} currency={currency} signed symbolClassName="text-[10px]" />
+                </span>
+              ))
+            )}
           </span>
         </div>
         <div className="flex justify-between">

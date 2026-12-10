@@ -279,7 +279,17 @@ export const currencySymbol: Record<string, string> = {
   GHS: "GH₵",
   KES: "KSh",
   ZAR: "R",
+  ZMW: "ZK",
+  TZS: "TSh",
+  UGX: "USh",
 };
+
+// Symbol for a currency code. Unknown codes (e.g. "BTC", "USDT" from Stake)
+// show the code itself rather than a misleading ₦.
+export function symbolFor(currency: string): string {
+  const code = (currency || "").toUpperCase();
+  return currencySymbol[code] || (code ? code + " " : "");
+}
 
 // Money parts (sign / symbol / amount) split apart so the UI can size the
 // symbol independently of the figure (e.g. a small ₦ next to a large number).
@@ -288,9 +298,14 @@ export function moneyParts(
   currency: string,
   signed = false,
 ): { sign: string; symbol: string; amount: string } {
-  const symbol = currencySymbol[currency] || "₦";
-  const amount = Math.abs(n).toLocaleString(undefined, {
-    maximumFractionDigits: 2,
+  const symbol = symbolFor(currency);
+  const abs = Math.abs(n);
+  // Up to 2 decimals normally; small amounts (crypto stakes like 0.0003 BTC)
+  // keep enough digits to show two significant figures instead of "0".
+  const digits =
+    abs === 0 || abs >= 1 ? 2 : Math.min(8, Math.ceil(-Math.log10(abs)) + 1);
+  const amount = abs.toLocaleString(undefined, {
+    maximumFractionDigits: digits,
   });
   const sign = n < 0 ? "-" : signed && n > 0 ? "+" : "";
   return { sign, symbol, amount };
@@ -310,7 +325,56 @@ export function fmtMoney(n: number, currency: string, signed = false): string {
 // breakdown dimensions (bet type, sport, tournament, stake size) on top,
 // fed by fields the CLI's scraper doesn't capture.
 
-export function computeReport(bets: Bet[]): Report {
+// --- stake-size buckets ---------------------------------------
+// Bucket edges are unit × [1, 2, 10, 20, 100], with a final open-ended
+// bucket above the last edge. The unit is a "small stake" in each currency,
+// so NGN reads ≤ ₦500 … ₦50,000+ while USD reads ≤ $5 … $500+.
+const STAKE_UNIT: Record<string, number> = {
+  NGN: 500,
+  UGX: 2000,
+  TZS: 1000,
+  KES: 50,
+  ZAR: 50,
+  ZMW: 10,
+  GHS: 5,
+  USD: 5,
+  EUR: 5,
+  GBP: 5,
+  USDT: 5,
+  USDC: 5,
+};
+const STAKE_MULTIPLES = [1, 2, 10, 20, 100];
+
+// Largest 1/2/5 × 10^k that is ≤ n (n > 0).
+function niceFloor(n: number): number {
+  const pow = Math.pow(10, Math.floor(Math.log10(n)));
+  const f = n / pow;
+  return (f >= 5 ? 5 : f >= 2 ? 2 : 1) * pow;
+}
+
+// Upper edges (inclusive) of the stake-size buckets. For a currency without a
+// known unit (e.g. crypto on Stake), the unit is derived from the median stake
+// so the buckets still spread the bets out sensibly.
+export function stakeEdges(currency: string, stakes: number[]): number[] {
+  let unit = STAKE_UNIT[(currency || "").toUpperCase()];
+  if (!unit) {
+    const positive = stakes.filter((s) => s > 0).sort((a, b) => a - b);
+    const median = positive.length ? positive[Math.floor(positive.length / 2)] : 0;
+    unit = median > 0 ? niceFloor(median / 2) : 1;
+  }
+  return STAKE_MULTIPLES.map((m) => Number((unit * m).toPrecision(12)));
+}
+
+function stakeBucketLabels(edges: number[], currency: string): string[] {
+  const f = (n: number): string => fmtMoney(n, currency);
+  return [
+    "≤ " + f(edges[0]),
+    ...edges.slice(1).map((e, i) => `${f(edges[i])} – ${f(e)}`),
+    f(edges[edges.length - 1]) + "+",
+  ];
+}
+
+export function computeReport(bets: Bet[], currency = "NGN"): Report {
   let totalStakes = 0;
   let totalPayouts = 0;
   let settledStakes = 0;
@@ -397,17 +461,16 @@ export function computeReport(bets: Bet[]): Report {
   const sportMap: Record<string, BreakdownBucket> = {};
   const tournamentMap: Record<string, BreakdownBucket> = {};
 
-  const STAKE_EDGES: Array<{ label: string; min?: number; max?: number }> = [
-    { label: "≤ 500", max: 500 },
-    { label: "501 – 1,000", min: 501, max: 1000 },
-    { label: "1,001 – 5,000", min: 1001, max: 5000 },
-    { label: "5,001 – 10,000", min: 5001, max: 10000 },
-    { label: "10,001 – 50,000", min: 10001, max: 50000 },
-    { label: "50,000+", min: 50001 },
-  ];
-  const stakeBuckets: BreakdownBucket[] = STAKE_EDGES.map((e) =>
-    newBucket(e.label),
+  // Contiguous ranges (each bucket is "above the previous edge, up to and
+  // including this one"), so fractional stakes like 500.50 always land.
+  const edges = stakeEdges(
+    currency,
+    bets.map((b) => toNum(b.stake)),
   );
+  const stakeBuckets: BreakdownBucket[] = stakeBucketLabels(
+    edges,
+    currency,
+  ).map(newBucket);
 
   const weekendStats = newBucket("Weekend");
 
@@ -509,14 +572,9 @@ export function computeReport(bets: Bet[]): Report {
     }
 
     // Stake-size bucket
-    const sb = stakeBuckets.find(
-      (_, i) =>
-        (STAKE_EDGES[i].min === undefined ||
-          stake >= (STAKE_EDGES[i].min as number)) &&
-        (STAKE_EDGES[i].max === undefined ||
-          stake <= (STAKE_EDGES[i].max as number)),
-    );
-    if (sb) {
+    const edgeIdx = edges.findIndex((e) => stake <= e);
+    const sb = stakeBuckets[edgeIdx === -1 ? edges.length : edgeIdx];
+    {
       sb.total++;
       sb.stake += stake;
       if (status === "Won") sb.won++;

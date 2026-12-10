@@ -79,7 +79,7 @@ export function runBookmarklet(provider: Provider): void {
         );
       }
       msg("Analyzing " + bets.length + " bets…");
-      const report = computeReport(bets);
+      const report = computeReport(bets, provider.currency);
 
       if (!__BET_ANALYZER_HOST__) {
         fail(new Error("No host configured for bookmarklet."));

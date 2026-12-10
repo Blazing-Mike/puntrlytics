@@ -26,14 +26,14 @@ export default function DemoPage() {
         providerName: "SportyBet",
         currency: "NGN",
         savedAt: new Date(now - 2 * 86400000).toISOString(),
-        report: computeReport(sampleBets(150)),
+        report: computeReport(sampleBets(150), "NGN"),
       },
       {
         id: "demo-football",
         providerName: "football.com",
         currency: "NGN",
         savedAt: new Date(now - 86400000).toISOString(),
-        report: computeReport(sampleBets(120)),
+        report: computeReport(sampleBets(120), "NGN"),
       },
     ];
   }, []);

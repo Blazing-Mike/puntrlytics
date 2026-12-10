@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import { get, set, del } from "idb-keyval";
-import type { Report, Bet } from "./core";
+import { computeReport, type Report, type Bet } from "./core";
 
 export interface StoredReport {
   id: string;
@@ -34,6 +34,18 @@ const idbStorage = {
   },
 };
 
+// Rebuild a report from its raw bets with the current analysis code, so
+// reports saved by an older version (or an older bookmarklet build) pick up
+// metric fixes. Reports saved without bets are kept as-is.
+function refreshReport(r: StoredReport): StoredReport {
+  if (!r.bets || r.bets.length === 0) return r;
+  try {
+    return { ...r, report: computeReport(r.bets, r.currency) };
+  } catch {
+    return r;
+  }
+}
+
 export const useAppStore = create<AppState>()(
   persist(
     (setStore) => ({
@@ -42,14 +54,14 @@ export const useAppStore = create<AppState>()(
 
       setPayload: (payload) =>
         setStore((state) => {
-          const newReport: StoredReport = {
+          const newReport: StoredReport = refreshReport({
             id: crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(),
             report: payload.report,
             bets: payload.bets,
             providerName: payload.providerName || "Auto",
             currency: payload.currency || "NGN",
             savedAt: payload.savedAt || new Date().toISOString(),
-          };
+          });
           // One report per provider. The bookmarklet reads the account's full
           // bet history on every run, so a fresh import from a site is a
           // superset of any earlier report from it — replace the old one
@@ -80,6 +92,14 @@ export const useAppStore = create<AppState>()(
     {
       name: "bet-analyzer-storage",
       storage: createJSONStorage(() => idbStorage),
+      merge: (persisted, current) => {
+        const p = (persisted ?? {}) as Partial<AppState>;
+        return {
+          ...current,
+          ...p,
+          reports: (p.reports ?? []).map(refreshReport),
+        };
+      },
     }
   )
 );

@@ -49,9 +49,9 @@ export function ReportView({ reportData, showShare = true, onToggleSidebar }: { 
 
   const report = useMemo(() => {
     if (!bets) return reportData.report;
-    if (filterSport === "All") return computeReport(bets);
-    return computeReport(bets.filter((b) => b.sport === filterSport));
-  }, [reportData.report, bets, filterSport]);
+    if (filterSport === "All") return computeReport(bets, currency);
+    return computeReport(bets.filter((b) => b.sport === filterSport), currency);
+  }, [reportData.report, bets, filterSport, currency]);
 
   const isPos = report.netProfit >= 0;
   const isRoiPos = report.roi >= 0;
@@ -99,8 +99,8 @@ export function ReportView({ reportData, showShare = true, onToggleSidebar }: { 
 
   const currentWeekendReport = useMemo(() => {
     if (currentWeekendBets.length === 0) return null;
-    return computeReport(currentWeekendBets);
-  }, [currentWeekendBets]);
+    return computeReport(currentWeekendBets, currency);
+  }, [currentWeekendBets, currency]);
 
   const shareRef = useRef<HTMLDivElement>(null);
   const weekendShareRef = useRef<HTMLDivElement>(null);
