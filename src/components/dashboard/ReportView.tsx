@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState, useCallback } from "react";
-import { fmtMoney, type BreakdownBucket, type DaySummary, computeReport, toDateKey, weekdayOf, isWeekendDay, currenciesOf, betsInCurrency } from "@/lib/core";
+import { fmtMoney, type BreakdownBucket, type DaySummary, computeReport, cumulativeRoi, toDateKey, weekdayOf, isWeekendDay, currenciesOf, betsInCurrency } from "@/lib/core";
 import { Money } from "@/components/Money";
 import type { StoredReport } from "@/lib/store";
 import dayjs from "dayjs";
@@ -19,7 +19,7 @@ const profitChartConfig = {
 };
 
 const roiChartConfig = {
-  roi: {
+  cumulativeRoi: {
     label: "ROI",
     color: "var(--color-gold)",
   }
@@ -68,8 +68,10 @@ export function ReportView({ reportData, showShare = true, onToggleSidebar }: { 
 
   // Transform timeline for chart
   const chartData = useMemo(() => {
-    return report.timeline.map((day: DaySummary) => ({
+    const roiTrend = cumulativeRoi(report.timeline);
+    return report.timeline.map((day: DaySummary, i: number) => ({
       ...day,
+      cumulativeRoi: roiTrend[i],
       displayDate: day.date === "Unknown Date" ? "?" : dayjs(day.date).format("MMM D"), // mm-dd
     }));
   }, [report.timeline]);
@@ -357,7 +359,7 @@ export function ReportView({ reportData, showShare = true, onToggleSidebar }: { 
               {report.biggestLoss && report.biggestLoss.stake > 0 && (
                 <StatCard
                   title="Biggest Loss"
-                  value={<Money value={report.biggestLoss.stake} currency={currency} />}
+                  value={<Money value={report.biggestLoss.stake - report.biggestLoss.payout} currency={currency} />}
                   colorClass="text-rose"
                   subtitle={`Stake: ${fmtMoney(report.biggestLoss.stake, currency)} • ${dayjs(report.biggestLoss.date).format("MMM D, YYYY")}`}
                 />
@@ -401,7 +403,7 @@ export function ReportView({ reportData, showShare = true, onToggleSidebar }: { 
                       />
                     }
                   />
-                  <Line type="monotone" dataKey="roi" stroke="var(--color-gold)" strokeWidth={3} dot={{ r: 3, fill: "var(--color-gold)" }} />
+                  <Line type="monotone" dataKey="cumulativeRoi" stroke="var(--color-gold)" strokeWidth={3} dot={{ r: 3, fill: "var(--color-gold)" }} />
                 </LineChart>
               </ChartContainer>
             </ChartCard>

@@ -425,6 +425,18 @@ function stakeBucketLabels(edges: number[], currency: string): string[] {
   ];
 }
 
+// Running ROI (%) after each day of a timeline: all profit so far ÷ all
+// settled stake so far. The last value is the report's overall ROI.
+export function cumulativeRoi(timeline: DaySummary[]): number[] {
+  let profit = 0;
+  let settledStake = 0;
+  return timeline.map((day) => {
+    profit += day.profit;
+    settledStake += day.settledStake;
+    return settledStake > 0 ? (profit / settledStake) * 100 : 0;
+  });
+}
+
 export function computeReport(allBets: Bet[], currency = "NGN"): Report {
   // Amounts in different currencies can't be added up: only count bets in
   // the report's currency (untagged bets are assumed to be in it).
@@ -540,12 +552,23 @@ export function computeReport(allBets: Bet[], currency = "NGN"): Report {
     const o = toNum(bet.odds) || 1.0;
     // A "win" that pays back exactly the stake is a refund (legs voided or
     // cashed out at stake): count it as Void so it doesn't inflate win rate.
-    const status =
-      bet.status === "Won" && stake > 0 && Math.abs(payout - stake) < 1e-9
-        ? "Void"
+    // One that pays back less than the stake is a cash-out at a loss: count it
+    // as Lost, but only for the part of the stake that wasn't returned.
+    const refunded =
+      bet.status === "Won" && stake > 0 && Math.abs(payout - stake) < 1e-9;
+    const cashedOutAtLoss =
+      bet.status === "Won" && !refunded && payout < stake;
+    const status = refunded
+      ? "Void"
+      : cashedOutAtLoss
+        ? "Lost"
         : bet.status || "Unknown";
     const profit =
-      status === "Won" ? payout - stake : status === "Lost" ? -stake : 0;
+      status === "Won" || cashedOutAtLoss
+        ? payout - stake
+        : status === "Lost"
+          ? -stake
+          : 0;
 
     totalStakes += stake;
     totalPayouts += payout;
@@ -673,9 +696,13 @@ export function computeReport(allBets: Bet[], currency = "NGN"): Report {
         betId: bet.betId || "",
       };
     }
-    if (status === "Lost" && stake > biggestLoss.stake) {
+    if (
+      status === "Lost" &&
+      -profit > biggestLoss.stake - biggestLoss.payout
+    ) {
       biggestLoss = {
-        payout,
+        // What came back: 0 for an ordinary loss, the cash-out value otherwise.
+        payout: stake + profit,
         stake,
         date: bet.date || "",
         betId: bet.betId || "",
